@@ -303,8 +303,9 @@ class ClaudeLLMGateway {
       const userInput = this.extractUserInput(req.body);
       const systemPrompt = req.body.system || '';
       
-      // Get all available models from healthy providers
-      const availableModels = await this.getAvailableModels(availableProviders);
+      // Load the catalog once and share it between model listing and provider lookup.
+      const providerConfigs = await this.configManager.getConfig();
+      const availableModels = await this.getAvailableModels(availableProviders, providerConfigs);
       
       // Use intelligent model selection
       const modelSelection = this.modelSelector.selectBestModel(
@@ -315,7 +316,11 @@ class ClaudeLLMGateway {
       );
       
       // Find provider that has the selected model
-      const provider = await this.findProviderForModel(modelSelection.selectedModel, availableProviders);
+      const provider = await this.findProviderForModel(
+        modelSelection.selectedModel,
+        availableProviders,
+        providerConfigs
+      );
       console.log(`🎯 Selected provider: ${provider} [${requestId}]`);
       console.log(`🧠 Selected model: ${modelSelection.selectedModel} [${requestId}]`);
       
@@ -821,30 +826,36 @@ class ClaudeLLMGateway {
   /**
    * Get all available models from healthy providers
    */
-  async getAvailableModels(healthyProviders) {
+  async getAvailableModels(healthyProviders, providerConfigs) {
+    const config = providerConfigs || await this.configManager.getConfig();
+    if (!config || !config.providers) return [];
+
+    const { byProvider } = this.configManager.indexModels(config);
     const allModels = [];
-    const providerConfigs = await this.configManager.getConfig();
-
-    healthyProviders.forEach(providerName => {
-      const config = providerConfigs.providers[providerName];
-      if (config && config.models) {
-        allModels.push(...config.models);
+    const seen = new Set();
+    for (let i = 0; i < healthyProviders.length; i++) {
+      const models = byProvider.get(healthyProviders[i]);
+      if (!models) continue;
+      for (const model of models) {
+        if (seen.has(model)) continue;
+        seen.add(model);
+        allModels.push(model);
       }
-    });
-
-    return [...new Set(allModels)]; // Remove duplicates
+    }
+    return allModels;
   }
 
   /**
-   * Find provider that supports a specific model
+   * Find provider that supports a specific model.
+   * Walks healthyProviders in order so a shared model stays on the higher-priority provider.
    */
-  async findProviderForModel(modelName, healthyProviders) {
-    const providerConfigs = await this.configManager.getConfig();
-
-    for (const providerName of healthyProviders) {
-      const config = providerConfigs.providers[providerName];
-      if (config && config.models && config.models.includes(modelName)) {
-        return providerName;
+  async findProviderForModel(modelName, healthyProviders, providerConfigs) {
+    const config = providerConfigs || await this.configManager.getConfig();
+    if (config && config.providers && modelName) {
+      const { byProvider } = this.configManager.indexModels(config);
+      for (let i = 0; i < healthyProviders.length; i++) {
+        const models = byProvider.get(healthyProviders[i]);
+        if (models && models.has(modelName)) return healthyProviders[i];
       }
     }
 

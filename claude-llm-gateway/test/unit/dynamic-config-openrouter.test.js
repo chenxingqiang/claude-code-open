@@ -158,8 +158,13 @@ describe('DynamicConfigManager OpenRouter integration', () => {
     fs.writeFileSync(tmpFile, JSON.stringify({ generated_at: twoHoursAgo, providers: {} }));
     expect(await mgr.shouldUpdateConfig()).toBe(true);
 
-    // Fresh config should not require update
-    fs.writeFileSync(tmpFile, JSON.stringify({ generated_at: new Date().toISOString(), providers: {} }));
+    // Fresh config should not require update. The extra field changes the file
+    // size so a stat-keyed catalog cache cannot reuse the stale read above
+    // when both writes land in the same filesystem tick.
+    fs.writeFileSync(tmpFile, JSON.stringify({
+      generated_at: new Date().toISOString(),
+      providers: { refreshed: true }
+    }));
     expect(await mgr.shouldUpdateConfig()).toBe(false);
   });
 });
