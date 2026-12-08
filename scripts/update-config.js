@@ -87,7 +87,7 @@ function displayConfigSummary(config) {
 
   console.log('\n💡 提示:');
   console.log('  - 设置相应的环境变量以启用更多提供者');
-  console.log('  - 检查 env.example 文件了解所需的API密钥');
+  console.log('  - 检查 .env.example 文件了解所需的API密钥');
   console.log('  - 本地提供者 (如Ollama) 需要相应服务运行');
 }
 

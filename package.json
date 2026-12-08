@@ -16,19 +16,18 @@
     "dev": "nodemon src/server.js",
     "web": "node web-server.js",
     "web:dev": "nodemon web-server.js",
-    "both": "concurrently \"npm run start\" \"npm run web\"",
+    "both": "concurrently -n api,web -c blue,magenta \"npm run start\" \"npm run web\"",
     "test": "jest",
     "test:unit": "jest test/unit",
     "test:integration": "jest test/integration",
     "test:providers": "jest test/providers",
     "test:coverage": "jest --coverage",
     "update-config": "node scripts/update-config.js",
-    "setup": "./scripts/setup.sh",
-    "lint": "eslint src test",
-    "lint:fix": "eslint src test --fix",
+    "lint": "eslint src test bin",
+    "lint:fix": "eslint src test bin --fix",
+    "check": "npm test && npm run lint",
     "docs": "jsdoc src -d docs",
-    "prepare": "echo 'Skipping tests for initial release'",
-    "prepublishOnly": "echo 'Skipping lint for initial release'"
+    "prepublishOnly": "npm test"
   },
   "keywords": [
     "claude",
@@ -66,28 +65,28 @@
   "author": {
     "name": "Claude LLM Gateway Team",
     "email": "joy66777@gmail.com",
-    "url": "https://github.com/chenxingqiang/claude-code-jailbreak"
+    "url": "https://github.com/chenxingqiang/claude-code-open"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/chenxingqiang/claude-code-jailbreak.git"
+    "url": "git+https://github.com/chenxingqiang/claude-code-open.git"
   },
   "bugs": {
-    "url": "https://github.com/chenxingqiang/claude-code-jailbreak/issues"
+    "url": "https://github.com/chenxingqiang/claude-code-open/issues"
   },
-  "homepage": "https://github.com/chenxingqiang/claude-code-jailbreak/claude-llm-gateway#readme",
+  "homepage": "https://github.com/chenxingqiang/claude-code-open#readme",
   "files": [
     "src/",
-    "scripts/",
     "bin/",
     "public/",
-    "config/",
-    "docs/",
+    "scripts/daemon.sh",
+    "scripts/start.sh",
     "index.js",
+    "web-server.js",
     "README.md",
     "LICENSE",
-    "env.example"
+    ".env.example"
   ],
   "dependencies": {
     "chalk": "^4.1.2",
@@ -102,6 +101,7 @@
     "winston": "^3.11.0"
   },
   "devDependencies": {
+    "concurrently": "^9.2.5",
     "eslint": "^8.55.0",
     "eslint-config-prettier": "^9.1.0",
     "eslint-plugin-prettier": "^5.0.1",

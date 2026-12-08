@@ -50,12 +50,12 @@ fi
 # 设置环境变量文件
 if [ ! -f ".env" ]; then
     echo -e "${YELLOW}⚙️  创建环境配置...${NC}"
-    if [ -f "env.example" ]; then
-        cp env.example .env
-        echo -e "${YELLOW}📝 已从 env.example 创建 .env 文件${NC}"
+    if [ -f ".env.example" ]; then
+        cp .env.example .env
+        echo -e "${YELLOW}📝 已从 .env.example 创建 .env 文件${NC}"
         echo -e "${YELLOW}请编辑 .env 文件设置您的API密钥${NC}"
     else
-        echo -e "${RED}❌ 找不到 env.example 文件${NC}"
+        echo -e "${RED}❌ 找不到 .env.example 文件${NC}"
         exit 1
     fi
 fi
