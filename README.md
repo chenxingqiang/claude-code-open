@@ -207,55 +207,42 @@ npm install
 
 ### 2. Environment Configuration
 
-Copy and edit the environment configuration file:
+Completions go through OpenRouter, so `OPENROUTER_API_KEY` is required. Other provider keys are optional.
+
+A global install does not put the sample file in your current directory. Copy it out of the package first:
+
+```bash
+claude-llm-gateway install
+cp .env.example .env
+```
+
+From a clone of this repository the sample is already in the root:
 
 ```bash
 cp .env.example .env
 ```
 
-Edit the `.env` file with your API keys:
-
 ```env
-# Required: At least one provider API key
+# Required
+OPENROUTER_API_KEY=your_openrouter_api_key_here
+
+# Optional
 OPENAI_API_KEY=your_openai_api_key_here
 GOOGLE_API_KEY=your_google_api_key_here
-
-# Optional: Additional providers
-ANTHROPIC_API_KEY=your_anthropic_api_key_here
-COHERE_API_KEY=your_cohere_api_key_here
-MISTRAL_API_KEY=your_mistral_api_key_here
-GROQ_API_KEY=your_groq_api_key_here
-HUGGINGFACE_API_KEY=your_huggingface_api_key_here
-PERPLEXITY_API_KEY=your_perplexity_api_key_here
-AI21_API_KEY=your_ai21_api_key_here
-NVIDIA_API_KEY=your_nvidia_api_key_here
-FIREWORKS_API_KEY=your_fireworks_api_key_here
-TOGETHER_API_KEY=your_together_api_key_here
-REPLICATE_API_KEY=your_replicate_api_key_here
-
-# Local LLM Settings
-OLLAMA_BASE_URL=http://localhost:11434
-LLAMACPP_BASE_URL=http://localhost:8080
 ```
 
 ### 3. Start the Gateway
 
-**Global Installation:**
+**Global installation:**
 ```bash
-# Start as daemon service
 claude-llm-gateway start
-
-# Or using the quick start script
-./start-daemon.sh
+claude-llm-gateway start --daemon
 ```
 
-**Local Installation:**
+**From this repository:**
 ```bash
-# Using the daemon script (recommended)
-./scripts/daemon.sh start
-
-# Or run directly
 npm start
+npm run start:bg
 ```
 
 **Professional Daemon Management:**

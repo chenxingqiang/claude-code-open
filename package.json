@@ -82,6 +82,7 @@
     "public/",
     "scripts/daemon.sh",
     "scripts/start.sh",
+    "scripts/update-config.js",
     "index.js",
     "web-server.js",
     "README.md",

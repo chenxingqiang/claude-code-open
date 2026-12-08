@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
-require('dotenv').config();
+const path = require('path');
+require('../src/legacy-layout').migrateLegacyLayout();
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const DynamicConfigManager = require('../src/config/dynamic-config-manager');
 
 async function updateConfiguration() {
