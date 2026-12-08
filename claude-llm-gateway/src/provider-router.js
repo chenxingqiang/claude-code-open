@@ -7,6 +7,9 @@ class ProviderRouter {
     this.roundRobinIndex = 0;
     // OpenRouter client used to derive dynamic provider health.
     this.openRouterClient = null;
+    // model id -> first enabled provider that lists it.
+    this.modelIndex = new Map();
+    this._healthTimer = null;
   }
 
   /**
@@ -26,10 +29,12 @@ class ProviderRouter {
     if (!providers || typeof providers !== 'object') {
       console.warn('⚠️  No providers configuration found in ProviderRouter');
       this.providerConfig = new Map();
+      this.modelIndex = new Map();
       return;
     }
     
     this.providerConfig = new Map(Object.entries(providers));
+    this.rebuildModelIndex();
     
     // Initialize request count
     for (const providerName of this.providerConfig.keys()) {
@@ -86,16 +91,36 @@ class ProviderRouter {
   }
 
   /**
-   * Select provider based on model type
+   * Index model id -> providers that list it, in config order.
+   * Enabled state is checked at selection time so an in-place toggle is honored.
    */
+  rebuildModelIndex() {
+    const index = new Map();
+    for (const [providerName, config] of this.providerConfig.entries()) {
+      if (!config || !Array.isArray(config.models)) continue;
+      for (let i = 0; i < config.models.length; i++) {
+        const model = config.models[i];
+        let owners = index.get(model);
+        if (!owners) {
+          owners = [];
+          index.set(model, owners);
+        }
+        owners.push(providerName);
+      }
+    }
+    this.modelIndex = index;
+  }
+
   selectByModel(model) {
     if (!model) return null;
 
     // 1. Prefer an enabled provider whose configured model pool contains the
     //    exact model id (keeps routing aligned with the live/synced catalog).
-    for (const [providerName, config] of this.providerConfig.entries()) {
-      if (config.enabled && Array.isArray(config.models) && config.models.includes(model)) {
-        return providerName;
+    const owners = this.modelIndex && this.modelIndex.get(model);
+    if (owners) {
+      for (let i = 0; i < owners.length; i++) {
+        const config = this.providerConfig.get(owners[i]);
+        if (config && config.enabled) return owners[i];
       }
     }
 
@@ -211,14 +236,18 @@ class ProviderRouter {
    * Cost-optimized load balancing
    */
   costOptimizedBalance(providers) {
-    // Sort by cost, select lowest cost available provider
-    const sortedByCost = providers.sort((a, b) => {
-      const costA = this.providerConfig.get(a)?.cost_per_1k_tokens || 0;
-      const costB = this.providerConfig.get(b)?.cost_per_1k_tokens || 0;
-      return costA - costB;
-    });
-
-    return sortedByCost[0];
+    // Pick the cheapest provider without reordering the caller's array.
+    let best = providers[0];
+    let bestCost = this.providerConfig.get(best)?.cost_per_1k_tokens || 0;
+    for (let i = 1; i < providers.length; i++) {
+      const name = providers[i];
+      const cost = this.providerConfig.get(name)?.cost_per_1k_tokens || 0;
+      if (cost < bestCost) {
+        best = name;
+        bestCost = cost;
+      }
+    }
+    return best;
   }
 
   /**
@@ -259,14 +288,33 @@ class ProviderRouter {
    */
   async startHealthChecks() {
     console.log('🔍 Starting provider health checks...');
-    
+
+    // initialize() can run again after a config reload. Replace the previous
+    // timer so those reloads do not stack intervals.
+    this.stopHealthChecks();
+
     // Perform health check immediately
     await this.performHealthCheck();
-    
+
     // Set up periodic health checks
-    setInterval(async () => {
-      await this.performHealthCheck();
+    this._healthTimer = setInterval(() => {
+      Promise.resolve(this.performHealthCheck()).catch((error) => {
+        console.warn(`⚠️  Provider health check failed: ${error.message}`);
+      });
     }, 30000); // check every 30 seconds
+    if (this._healthTimer && typeof this._healthTimer.unref === 'function') {
+      this._healthTimer.unref();
+    }
+  }
+
+  /**
+   * Stop the periodic health check timer.
+   */
+  stopHealthChecks() {
+    if (this._healthTimer) {
+      clearInterval(this._healthTimer);
+      this._healthTimer = null;
+    }
   }
 
   /**

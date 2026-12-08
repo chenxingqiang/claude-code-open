@@ -25,6 +25,43 @@ class DynamicConfigManager {
         this.configTtlHours = options.configTtlHours
             || parseInt(process.env.MODEL_SYNC_TTL_HOURS, 10)
             || 24;
+        // Parsed catalog, keyed by mtime+size, so request routing does not
+        // re-read and JSON.parse providers.json on every call.
+        this._configCache = null;
+        this._modelIndex = null;
+    }
+
+    /**
+     * Cache identity for a file stat. Nanosecond mtime distinguishes rewrites
+     * that land in the same millisecond; size covers coarse filesystems.
+     * @param {import('fs').Stats} stat
+     * @returns {string}
+     */
+    configCacheKey(stat) {
+        const mtime = stat.mtimeNs != null ? stat.mtimeNs.toString() : String(stat.mtimeMs);
+        return `${mtime}:${stat.size}`;
+    }
+
+    /**
+     * Model lookup tables for one loaded config object. Reused while the
+     * cached object identity stays the same.
+     * @param {object} config Envelope returned by loadConfig().
+     * @returns {{source: object, byProvider: Map<string, Set<string>>}}
+     */
+    indexModels(config) {
+        if (this._modelIndex && this._modelIndex.source === config) {
+            return this._modelIndex;
+        }
+        const byProvider = new Map();
+        const providers = config && config.providers && typeof config.providers === 'object'
+            ? config.providers
+            : {};
+        for (const [name, entry] of Object.entries(providers)) {
+            const models = entry && Array.isArray(entry.models) ? entry.models : [];
+            byProvider.set(name, new Set(models));
+        }
+        this._modelIndex = { source: config, byProvider };
+        return this._modelIndex;
     } 
 
     /**
@@ -590,6 +627,13 @@ class DynamicConfigManager {
             };
             
             await fs.writeFile(this.configPath, JSON.stringify(configData, null, 2));
+            try {
+                const stat = await fs.stat(this.configPath);
+                this._configCache = { key: this.configCacheKey(stat), data: configData };
+            } catch {
+                this._configCache = null;
+            }
+            this._modelIndex = null;
             console.log(`💾 Configuration saved to: ${this.configPath}`);
         } catch (error) {
             console.error('❌ Failed to save configuration:', error);
@@ -602,9 +646,19 @@ class DynamicConfigManager {
      */
     async loadConfig() {
         try {
+            const stat = await fs.stat(this.configPath);
+            const key = this.configCacheKey(stat);
+            if (this._configCache && this._configCache.key === key) {
+                return this._configCache.data;
+            }
             const configData = await fs.readFile(this.configPath, 'utf8');
-            return JSON.parse(configData);
+            const parsed = JSON.parse(configData);
+            this._configCache = { key, data: parsed };
+            this._modelIndex = null;
+            return parsed;
         } catch (error) {
+            this._configCache = null;
+            this._modelIndex = null;
             console.log('📝 Configuration file does not exist, will create new configuration');
             return null;
         }

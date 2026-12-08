@@ -3,10 +3,116 @@
  * Automatically selects the best model based on task type, performance metrics, and user requirements
  */
 
+// Applied only when the caller sets prioritizeCost. very_low and free used to
+// score the same as "no opinion", so a merely "low" priced model beat them.
+const COST_PRIORITY_ADJUSTMENT = {
+    free: 16,
+    very_low: 12,
+    low: 8,
+    medium: 0,
+    high: -8,
+    very_high: -14
+};
+
+/**
+ * Split a regex source on top-level alternation.
+ * @param {string} source
+ * @returns {string[]}
+ */
+function splitTopLevelAlternatives(source) {
+    const parts = [];
+    let current = '';
+    let depth = 0;
+    let inClass = false;
+    for (let i = 0; i < source.length; i++) {
+        const ch = source[i];
+        if (ch === '\\') {
+            current += ch + (source[i + 1] || '');
+            i += 1;
+            continue;
+        }
+        if (inClass) {
+            current += ch;
+            if (ch === ']') inClass = false;
+            continue;
+        }
+        if (ch === '[') {
+            inClass = true;
+            current += ch;
+            continue;
+        }
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth = Math.max(0, depth - 1);
+        if (ch === '|' && depth === 0) {
+            parts.push(current);
+            current = '';
+            continue;
+        }
+        current += ch;
+    }
+    parts.push(current);
+    return parts;
+}
+
+/**
+ * True when at least one alternative's required literals are all present.
+ * @param {string[][]} alts
+ * @param {string} input
+ * @returns {boolean}
+ */
+function patternGuardPossible(alts, input) {
+    for (let i = 0; i < alts.length; i++) {
+        const literals = alts[i];
+        let allPresent = true;
+        for (let j = 0; j < literals.length; j++) {
+            if (!input.includes(literals[j])) {
+                allPresent = false;
+                break;
+            }
+        }
+        if (allPresent) return true;
+    }
+    return false;
+}
+
+/**
+ * Alphanumeric pieces an alternative must contain. Empty means the alternative
+ * is not guarded (for example a bare \d pattern) and the regex has to run.
+ * @param {string} alternative
+ * @returns {string[]}
+ */
+function requiredLiterals(alternative) {
+    const literals = [];
+    let current = '';
+    const flush = () => {
+        if (current.length >= 2) literals.push(current);
+        current = '';
+    };
+    for (let i = 0; i < alternative.length; i++) {
+        const ch = alternative[i];
+        if (ch === '\\') {
+            flush();
+            if (alternative[i + 1]) i += 1;
+            continue;
+        }
+        if (ch === '[') {
+            flush();
+            const end = alternative.indexOf(']', i + 1);
+            i = end === -1 ? alternative.length : end;
+            continue;
+        }
+        if (/[a-z0-9]/i.test(ch)) current += ch.toLowerCase();
+        else flush();
+    }
+    flush();
+    return literals;
+}
+
 class IntelligentModelSelector {
     constructor() {
         this.modelPerformance = new Map();
         this.taskPatterns = this.initializeTaskPatterns();
+        this.buildTaskIndex();
         this.modelCapabilities = this.initializeModelCapabilities();
         this.modelAliases = this.initializeModelAliases();
         this.modelPricing = this.initializeModelPricing();
@@ -112,11 +218,15 @@ class IntelligentModelSelector {
             if (cap.context_length >= 200000) score += 10;
             else if (cap.context_length >= 64000) score += 5;
         }
-        // Prefer cheaper models when cost is prioritized.
+        // Prefer cheaper models when cost is prioritized, and pull expensive
+        // catalog entries down so a $0.05/1k model does not tie a $0.01 one.
         if (requirements.prioritizeCost && Number.isFinite(cap.cost_per_1k_tokens)) {
-            if (cap.cost_per_1k_tokens === 0) score += 10;
-            else if (cap.cost_per_1k_tokens < 0.001) score += 6;
-            else if (cap.cost_per_1k_tokens < 0.01) score += 3;
+            const cost = cap.cost_per_1k_tokens;
+            if (cost === 0) score += 10;
+            else if (cost < 0.001) score += 6;
+            else if (cost < 0.01) score += 3;
+            else if (cost >= 0.03) score -= 8;
+            else if (cost >= 0.01) score -= 4;
         }
         return Math.max(0, score);
     }
@@ -1116,43 +1226,106 @@ class IntelligentModelSelector {
     }
 
     /**
+     * Index keywords once so each request tokenizes the prompt instead of
+     * scanning it once per keyword. Single-token keywords match whole tokens,
+     * so "class" does not fire inside "classic".
+     */
+    buildTaskIndex() {
+        this._keywordIndex = new Map();
+        this._phraseKeywords = [];
+        this._patternGuards = [];
+        for (const [taskType, patterns] of Object.entries(this.taskPatterns)) {
+            for (const pattern of patterns.patterns) {
+                const alts = splitTopLevelAlternatives(pattern.source).map(requiredLiterals);
+                this._patternGuards.push({
+                    taskType,
+                    pattern,
+                    weight: patterns.weight,
+                    // An alternative with no literal cannot be skipped.
+                    guarded: alts.every(literals => literals.length > 0),
+                    alts
+                });
+            }
+            for (const keyword of patterns.keywords) {
+                const normalized = String(keyword).toLowerCase();
+                if (!normalized) continue;
+                if (/\s/.test(normalized)) {
+                    this._phraseKeywords.push({
+                        taskType,
+                        phrase: normalized,
+                        weight: patterns.weight
+                    });
+                    continue;
+                }
+                let hits = this._keywordIndex.get(normalized);
+                if (!hits) {
+                    hits = [];
+                    this._keywordIndex.set(normalized, hits);
+                }
+                hits.push({ taskType, weight: patterns.weight });
+            }
+        }
+    }
+
+    /**
      * Detect task type from user input
      */
     detectTaskType(userInput, systemPrompt = '') {
-        const input = (userInput + ' ' + systemPrompt).toLowerCase();
+        const input = `${userInput || ''} ${systemPrompt || ''}`.toLowerCase();
         const taskScores = {};
 
-        // Initialize scores
-        Object.keys(this.taskPatterns).forEach(taskType => {
+        for (const taskType of Object.keys(this.taskPatterns)) {
             taskScores[taskType] = 0;
-        });
+        }
 
-        // Keyword matching
-        Object.entries(this.taskPatterns).forEach(([taskType, patterns]) => {
-            patterns.keywords.forEach(keyword => {
-                if (input.includes(keyword.toLowerCase())) {
-                    taskScores[taskType] += patterns.weight;
-                }
-            });
+        if (!this._keywordIndex) {
+            this.buildTaskIndex();
+        }
 
-            // Pattern matching
-            patterns.patterns.forEach(pattern => {
-                if (pattern.test(input)) {
-                    taskScores[taskType] += patterns.weight * 1.5; // Higher weight for patterns
-                }
-            });
-        });
+        // Keep c++, c# and multi-step intact; split everything else into tokens.
+        const seen = new Set();
+        const tokens = input.split(/[^a-z0-9+#-]+/);
+        for (let i = 0; i < tokens.length; i++) {
+            const token = tokens[i];
+            if (!token || seen.has(token)) continue;
+            seen.add(token);
+            const hits = this._keywordIndex.get(token);
+            if (!hits) continue;
+            for (let j = 0; j < hits.length; j++) {
+                taskScores[hits[j].taskType] += hits[j].weight;
+            }
+        }
 
-        // Find the task type with highest score
-        const detectedTaskType = Object.entries(taskScores)
-            .reduce((max, [taskType, score]) => 
-                score > max.score ? { taskType, score } : max, 
-                { taskType: 'conversation', score: 0 }
-            );
+        for (let i = 0; i < this._phraseKeywords.length; i++) {
+            const phrase = this._phraseKeywords[i];
+            if (input.includes(phrase.phrase)) {
+                taskScores[phrase.taskType] += phrase.weight;
+            }
+        }
+
+        const guards = this._patternGuards;
+        for (let i = 0; i < guards.length; i++) {
+            const guard = guards[i];
+            if (guard.guarded && !patternGuardPossible(guard.alts, input)) continue;
+            guard.pattern.lastIndex = 0;
+            if (guard.pattern.test(input)) {
+                taskScores[guard.taskType] += guard.weight * 1.5;
+            }
+        }
+
+        let bestType = 'conversation';
+        let bestScore = 0;
+        for (const taskType of Object.keys(taskScores)) {
+            const score = taskScores[taskType];
+            if (score > bestScore) {
+                bestScore = score;
+                bestType = taskType;
+            }
+        }
 
         return {
-            taskType: detectedTaskType.taskType,
-            confidence: Math.min(detectedTaskType.score, 1.0),
+            taskType: bestType,
+            confidence: Math.min(bestScore, 1.0),
             allScores: taskScores
         };
     }
@@ -1187,8 +1360,11 @@ class IntelligentModelSelector {
         if (requirements.prioritizeSpeed && modelInfo.speed === 'very_fast') {
             score += 10;
         }
-        if (requirements.prioritizeCost && modelInfo.cost === 'low') {
-            score += 8;
+        if (requirements.prioritizeCost) {
+            const costAdj = COST_PRIORITY_ADJUSTMENT[modelInfo.cost];
+            if (Number.isFinite(costAdj)) {
+                score += costAdj;
+            }
         }
         if (requirements.prioritizeQuality && modelInfo.quality === 'very_high') {
             score += 12;

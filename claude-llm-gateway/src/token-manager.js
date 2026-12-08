@@ -200,11 +200,17 @@ class TokenManager {
      */
     estimateInputTokens(text) {
         if (!text || typeof text !== 'string') return 0;
-        
-        // Simple estimate: English ~4 chars=1token, Chinese ~1.5 chars=1token
-        const chineseChars = (text.match(/[\u4e00-\u9fff]/g) || []).length;
-        const otherChars = text.length - chineseChars;
-        
+
+        // English ~4 chars = 1 token, Chinese ~1.5 chars = 1 token.
+        // Count in place so long prompts do not allocate a match array.
+        let chineseChars = 0;
+        const length = text.length;
+        for (let i = 0; i < length; i++) {
+            const code = text.charCodeAt(i);
+            if (code >= 0x4e00 && code <= 0x9fff) chineseChars++;
+        }
+        const otherChars = length - chineseChars;
+
         return Math.ceil(chineseChars / 1.5 + otherChars / 4);
     }
 
