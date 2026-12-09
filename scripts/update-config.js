@@ -6,16 +6,15 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const DynamicConfigManager = require('../src/config/dynamic-config-manager');
 
 async function updateConfiguration() {
-  console.log('🔄 开始更新提供者配置...');
+  console.log('Refreshing provider configuration...');
   
   const configManager = new DynamicConfigManager();
   
   try {
-    // 检查是否需要更新
     const shouldUpdate = await configManager.shouldUpdateConfig();
     
     if (!shouldUpdate) {
-      console.log('✅ 配置文件是最新的，无需更新');
+      console.log('The saved catalog is still fresh');
       const config = await configManager.loadConfig();
       if (config) {
         displayConfigSummary(config);
@@ -23,30 +22,30 @@ async function updateConfiguration() {
       return;
     }
     
-    // 动态发现提供者
-    console.log('🔍 正在发现提供者...');
-    const config = await configManager.discoverProviders();
+    console.log('Discovering providers...');
+    await configManager.discoverProviders();
     
-    // 显示配置摘要
     displayConfigSummary(await configManager.loadConfig());
     
   } catch (error) {
-    console.error('❌ 配置更新失败:', error);
+    console.error('Configuration update failed:', error);
     process.exit(1);
   }
 }
 
 function displayConfigSummary(config) {
   if (!config) {
-    console.log('❌ 无法加载配置');
+    console.log('Could not load the configuration');
     return;
   }
 
-  console.log('\n📊 配置摘要:');
-  console.log(`⏰ 生成时间: ${config.generated_at}`);
-  console.log(`📦 LLM Interface版本: ${config.llm_interface_version}`);
-  console.log(`🔢 总提供者数: ${config.total_providers}`);
-  console.log(`✅ 已启用提供者: ${config.enabled_providers}`);
+  console.log('\nConfiguration summary:');
+  console.log(`Generated: ${config.generated_at}`);
+  if (config.llm_interface_version) {
+    console.log(`LLM interface version: ${config.llm_interface_version}`);
+  }
+  console.log(`Providers: ${config.total_providers}`);
+  console.log(`Enabled: ${config.enabled_providers}`);
   
   const enabledProviders = Object.entries(config.providers)
     .filter(([name, conf]) => conf.enabled)
@@ -55,24 +54,24 @@ function displayConfigSummary(config) {
   const localProviders = enabledProviders.filter(([name, conf]) => conf.local);
   const remoteProviders = enabledProviders.filter(([name, conf]) => !conf.local);
   
-  console.log('\n🎯 已启用的提供者:');
+  console.log('\nEnabled providers:');
   
   if (remoteProviders.length > 0) {
-    console.log('\n🔗 远程提供者:');
+    console.log('\nRemote:');
     remoteProviders.forEach(([name, conf]) => {
       const modelCount = conf.models?.length || 0;
       const cost = conf.cost_per_1k_tokens || 0;
       const priority = conf.priority || 10;
-      console.log(`  • ${name}: ${modelCount} 个模型, 优先级 ${priority}, 成本 $${cost}/1k tokens`);
+      console.log(`  • ${name}: ${modelCount} models, priority ${priority}, $${cost}/1k tokens`);
     });
   }
   
   if (localProviders.length > 0) {
-    console.log('\n🏠 本地提供者:');
+    console.log('\nLocal:');
     localProviders.forEach(([name, conf]) => {
       const modelCount = conf.models?.length || 0;
       const priority = conf.priority || 10;
-      console.log(`  • ${name}: ${modelCount} 个模型, 优先级 ${priority}, 免费`);
+      console.log(`  • ${name}: ${modelCount} models, priority ${priority}, free`);
     });
   }
 
@@ -80,20 +79,19 @@ function displayConfigSummary(config) {
     .filter(([name, conf]) => !conf.enabled);
   
   if (disabledProviders.length > 0) {
-    console.log('\n⚠️  未启用的提供者 (缺少API密钥或不可用):');
+    console.log('\nDisabled providers:');
     disabledProviders.forEach(([name, conf]) => {
-      const reason = conf.requires_api_key ? '缺少API密钥' : '服务不可用';
+      const reason = conf.requires_api_key ? 'missing API key' : 'service unavailable';
       console.log(`  • ${name}: ${reason}`);
     });
   }
 
-  console.log('\n💡 提示:');
-  console.log('  - 设置相应的环境变量以启用更多提供者');
-  console.log('  - 检查 .env.example 文件了解所需的API密钥');
-  console.log('  - 本地提供者 (如Ollama) 需要相应服务运行');
+  console.log('\nNotes:');
+  console.log('  - Copy .env.example to .env, then set the variables there');
+  console.log('  - Completions use OPENROUTER_API_KEY');
+  console.log('  - Local providers such as Ollama need their own process running');
 }
 
-// 如果直接运行此脚本
 if (require.main === module) {
   updateConfiguration();
 }
