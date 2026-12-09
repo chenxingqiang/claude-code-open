@@ -87,7 +87,7 @@ function displayConfigSummary(config) {
   }
 
   console.log('\nNotes:');
-  console.log('  - Set the environment variables in .env.example to enable more providers');
+  console.log('  - Copy .env.example to .env, then set the variables there');
   console.log('  - Completions use OPENROUTER_API_KEY');
   console.log('  - Local providers such as Ollama need their own process running');
 }

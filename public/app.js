@@ -135,7 +135,10 @@ const i18n = {
         refreshing: '正在刷新...',
         refreshComplete: '刷新完成',
         apiRequestFailed: 'API请求失败',
-        lastUpdated: '最后更新'
+        lastUpdated: '最后更新',
+        requestTimeout: '请求超时（秒）',
+        enterValue: '输入{label}...',
+        testApiKey: '测试此 API 密钥'
     },
     en: {
         // Navigation tabs
@@ -265,7 +268,10 @@ const i18n = {
         refreshing: 'Refreshing...',
         refreshComplete: 'Refresh complete',
         apiRequestFailed: 'API request failed',
-        lastUpdated: 'Last updated'
+        lastUpdated: 'Last updated',
+        requestTimeout: 'Request timeout (seconds)',
+        enterValue: 'Enter {label}...',
+        testApiKey: 'Test this API key'
     }
 };
 
@@ -678,22 +684,38 @@ function renderEnvironmentVariables() {
     const container = document.getElementById('env-variables');
     if (!container) return;
 
-    container.innerHTML = Object.entries(envVariableConfigs).map(([key, config]) => `
-        <div class="space-y-2" data-env-key="${key}">
-            <label class="block text-sm font-medium text-gray-700">${config.label}</label>
-            <div class="flex space-x-2">
-                <input type="${config.type}" 
-                       id="env-${key}" 
-                       placeholder="Enter ${config.label}..."
-                       class="api-key-input flex-1 border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 text-sm">
-                <button onclick="testEnvVariable('${key}')" 
-                        class="bg-green-50 hover:bg-green-100 text-green-700 px-3 py-2 rounded text-sm" 
-                        title="Test this API key">
-                    <i class="fas fa-flask"></i>
-                </button>
-            </div>
-        </div>
-    `).join('');
+    container.replaceChildren();
+    for (const [key, config] of Object.entries(envVariableConfigs)) {
+        const wrap = document.createElement('div');
+        wrap.className = 'space-y-2';
+        wrap.dataset.envKey = key;
+
+        const label = document.createElement('label');
+        label.className = 'block text-sm font-medium text-gray-700';
+        label.textContent = config.label;
+
+        const row = document.createElement('div');
+        row.className = 'flex space-x-2';
+
+        const input = document.createElement('input');
+        input.type = config.type === 'password' ? 'password' : 'text';
+        input.id = `env-${key}`;
+        input.placeholder = t('enterValue').replace('{label}', config.label);
+        input.className = 'api-key-input flex-1 border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 text-sm';
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'bg-green-50 hover:bg-green-100 text-green-700 px-3 py-2 rounded text-sm';
+        button.title = t('testApiKey');
+        button.addEventListener('click', () => testEnvVariable(key));
+        const icon = document.createElement('i');
+        icon.className = 'fas fa-flask';
+        button.append(icon);
+
+        row.append(input, button);
+        wrap.append(label, row);
+        container.append(wrap);
+    }
 }
 
 // Tab functions
