@@ -302,7 +302,8 @@ class ClaudeLLMGateway {
       
       // Extract user input for intelligent model selection
       const userInput = this.extractUserInput(req.body);
-      const systemPrompt = req.body.system || '';
+      // Task detection uses the latest user text. Claude Code's system prompt
+      // is long and mentions tools and code on every turn.
       
       // Load the catalog once and share it between model listing and provider lookup.
       const providerConfigs = await this.configManager.getConfig();
@@ -311,10 +312,13 @@ class ClaudeLLMGateway {
       // Use intelligent model selection
       const modelSelection = this.modelSelector.selectBestModel(
         userInput, 
-        systemPrompt, 
+        '', 
         availableModels,
         { prioritizeSpeed: false, prioritizeCost: true, prioritizeQuality: true }
       );
+      if (!modelSelection.selectedModel) {
+        modelSelection.selectedModel = process.env.DEFAULT_MODEL || 'openrouter/auto';
+      }
       
       // Find provider that has the selected model
       const provider = await this.findProviderForModel(
@@ -388,14 +392,17 @@ class ClaudeLLMGateway {
     if (!this.openRouterClient.isConfigured()) {
       throw new Error('OPENROUTER_API_KEY not configured');
     }
-    return this.openRouterClient.chatCompletion({
+    const payload = {
       model: llmRequest.model,
       messages: llmRequest.messages,
       max_tokens: llmRequest.max_tokens,
       temperature: llmRequest.temperature,
       top_p: llmRequest.top_p,
       stop: llmRequest.stop
-    });
+    };
+    if (llmRequest.tools) payload.tools = llmRequest.tools;
+    if (llmRequest.tool_choice != null) payload.tool_choice = llmRequest.tool_choice;
+    return this.openRouterClient.chatCompletion(payload);
   }
 
   /**
@@ -406,45 +413,113 @@ class ClaudeLLMGateway {
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
-      
-      // Send start event
-      res.write(`data: {"type": "message_start", "message": {"id": "${requestId}"}}\n\n`);
+
+      const writeEvent = (payload) => {
+        res.write(`event: ${payload.type}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      writeEvent({
+        type: 'message_start',
+        message: {
+          id: requestId,
+          type: 'message',
+          role: 'assistant',
+          content: [],
+          model: llmRequest.model,
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: 0, output_tokens: 0 }
+        }
+      });
 
       if (!this.openRouterClient.isConfigured()) {
         throw new Error('OPENROUTER_API_KEY not configured');
       }
       const exposeReasoning = process.env.EXPOSE_REASONING === 'true';
-      // Stream deltas from OpenRouter and re-emit as Claude deltas. When
-      // EXPOSE_REASONING is on, reasoning tokens are emitted as thinking deltas.
+      const detailed = exposeReasoning || Boolean(llmRequest.tools && llmRequest.tools.length);
+      let textStarted = false;
+      let outputTokens = 0;
+      const toolAcc = new Map();
+      const absorbTools = (calls) => {
+        for (const call of calls || []) {
+          const index = call.index == null ? toolAcc.size : call.index;
+          const current = toolAcc.get(index) || { id: '', name: '', arguments: '' };
+          if (call.id) current.id = call.id;
+          if (call.function && call.function.name) current.name += call.function.name;
+          if (call.function && call.function.arguments) current.arguments += call.function.arguments;
+          toolAcc.set(index, current);
+        }
+      };
+
       for await (const part of this.openRouterClient.streamCompletion({
         model: llmRequest.model,
         messages: llmRequest.messages,
         max_tokens: llmRequest.max_tokens,
         temperature: llmRequest.temperature,
         top_p: llmRequest.top_p,
-        stop: llmRequest.stop
-      }, { detailed: exposeReasoning })) {
-        // In detailed mode parts are { content, reasoning }; otherwise a string.
+        stop: llmRequest.stop,
+        tools: llmRequest.tools,
+        tool_choice: llmRequest.tool_choice
+      }, { detailed })) {
         if (typeof part === 'string') {
-          res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part } })}\n\n`);
+          if (!textStarted) {
+            writeEvent({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+            textStarted = true;
+          }
+          outputTokens += 1;
+          writeEvent({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part } });
           continue;
         }
+        absorbTools(part.toolCalls);
         if (part.reasoning) {
-          res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', text: part.reasoning } })}\n\n`);
+          writeEvent({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', text: part.reasoning } });
         }
         if (part.content) {
-          res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part.content } })}\n\n`);
+          if (!textStarted) {
+            writeEvent({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+            textStarted = true;
+          }
+          outputTokens += 1;
+          writeEvent({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part.content } });
         }
       }
-      
-      // Send end event
-      res.write(`data: {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}\n\n`);
-      res.write(`data: [DONE]\n\n`);
+
+      if (textStarted) {
+        writeEvent({ type: 'content_block_stop', index: 0 });
+      }
+      let toolIndex = textStarted ? 1 : 0;
+      for (const call of toolAcc.values()) {
+        let input = {};
+        try {
+          input = call.arguments ? JSON.parse(call.arguments) : {};
+        } catch (error) {
+          input = { raw: call.arguments };
+        }
+        writeEvent({
+          type: 'content_block_start',
+          index: toolIndex,
+          content_block: { type: 'tool_use', id: call.id || `tool_${toolIndex}`, name: call.name || 'tool', input: {} }
+        });
+        writeEvent({
+          type: 'content_block_delta',
+          index: toolIndex,
+          delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) }
+        });
+        writeEvent({ type: 'content_block_stop', index: toolIndex });
+        toolIndex += 1;
+      }
+
+      writeEvent({
+        type: 'message_delta',
+        delta: { stop_reason: toolAcc.size ? 'tool_use' : 'end_turn', stop_sequence: null },
+        usage: { output_tokens: outputTokens }
+      });
+      writeEvent({ type: 'message_stop' });
       res.end();
       
     } catch (error) {
       console.error(`❌ Streaming request failed [${requestId}]:`, error);
-      res.write(`data: {"type": "error", "error": {"message": "${error.message}"}}\n\n`);
+      res.write(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { message: error.message } })}\n\n`);
       res.end();
     }
   }

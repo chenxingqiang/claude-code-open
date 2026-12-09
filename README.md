@@ -67,7 +67,10 @@ Point Claude Code at the gateway:
 
 ```bash
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8765
+claude
 ```
+
+Claude Code sends a long system prompt, `max_tokens` well above 8192, and `tool_use` / `tool_result` turns. Those are forwarded to OpenRouter. When the model calls a tool, the gateway returns a Claude `tool_use` block so Claude Code can run it. Streaming uses Anthropic SSE events (`message_start`, `content_block_*`, `message_delta`, `message_stop`).
 
 ## CLI
 

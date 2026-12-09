@@ -71,6 +71,8 @@ class OpenRouterClient {
     if (params.temperature != null) body.temperature = params.temperature;
     if (params.top_p != null) body.top_p = params.top_p;
     if (params.stop != null) body.stop = params.stop;
+    if (Array.isArray(params.tools) && params.tools.length > 0) body.tools = params.tools;
+    if (params.tool_choice != null) body.tool_choice = params.tool_choice;
     return body;
   }
 
@@ -116,19 +118,25 @@ class OpenRouterClient {
    */
   static extractDeltaFromLine(line) {
     const trimmed = (line || '').trim();
+    const empty = { done: false, content: '', reasoning: '', toolCalls: [] };
     if (!trimmed.startsWith('data:')) {
-      return { done: false, content: '', reasoning: '' };
+      return empty;
     }
     const payload = trimmed.slice(5).trim();
     if (payload === '[DONE]') {
-      return { done: true, content: '', reasoning: '' };
+      return { done: true, content: '', reasoning: '', toolCalls: [] };
     }
     try {
       const json = JSON.parse(payload);
       const delta = json.choices && json.choices[0] && json.choices[0].delta ? json.choices[0].delta : {};
-      return { done: false, content: delta.content || '', reasoning: delta.reasoning || '' };
+      return {
+        done: false,
+        content: delta.content || '',
+        reasoning: delta.reasoning || '',
+        toolCalls: Array.isArray(delta.tool_calls) ? delta.tool_calls : []
+      };
     } catch (e) {
-      return { done: false, content: '', reasoning: '' };
+      return empty;
     }
   }
 
@@ -157,30 +165,35 @@ class OpenRouterClient {
     }
 
     let buffer = '';
-    const emit = (content, reasoning) => (detailed ? { content, reasoning } : content);
+    const emit = (content, reasoning, toolCalls) => (
+      detailed ? { content, reasoning, toolCalls } : content
+    );
+    const shouldYield = (content, reasoning, toolCalls) => (
+      detailed ? Boolean(content || reasoning || (toolCalls && toolCalls.length)) : Boolean(content)
+    );
+    const take = (parsed) => {
+      if (!parsed || parsed.done) return parsed;
+      if (shouldYield(parsed.content, parsed.reasoning, parsed.toolCalls)) {
+        return { yield: emit(parsed.content, parsed.reasoning, parsed.toolCalls || []) };
+      }
+      return null;
+    };
     for await (const chunk of response.body) {
       buffer += chunk.toString('utf8');
       let idx;
       while ((idx = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, idx);
         buffer = buffer.slice(idx + 1);
-        const { done, content, reasoning } = OpenRouterClient.extractDeltaFromLine(line);
-        if (done) return;
-        if (detailed) {
-          if (content || reasoning) yield emit(content, reasoning);
-        } else if (content) {
-          yield content;
-        }
+        const parsed = OpenRouterClient.extractDeltaFromLine(line);
+        if (parsed.done) return;
+        const next = take(parsed);
+        if (next && next.yield) yield next.yield;
       }
     }
-    // Flush any trailing buffered line.
     if (buffer) {
-      const { content, reasoning } = OpenRouterClient.extractDeltaFromLine(buffer);
-      if (detailed) {
-        if (content || reasoning) yield emit(content, reasoning);
-      } else if (content) {
-        yield content;
-      }
+      const parsed = OpenRouterClient.extractDeltaFromLine(buffer);
+      const next = take(parsed);
+      if (next && next.yield) yield next.yield;
     }
   }
 

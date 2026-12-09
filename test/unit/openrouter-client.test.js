@@ -67,18 +67,18 @@ describe('OpenRouterClient', () => {
   describe('extractDeltaFromLine', () => {
     test('parses content deltas', () => {
       expect(OpenRouterClient.extractDeltaFromLine('data: {"choices":[{"delta":{"content":"Hi"}}]}'))
-        .toEqual({ done: false, content: 'Hi', reasoning: '' });
+        .toEqual({ done: false, content: 'Hi', reasoning: '', toolCalls: [] });
     });
     test('detects [DONE]', () => {
-      expect(OpenRouterClient.extractDeltaFromLine('data: [DONE]')).toEqual({ done: true, content: '', reasoning: '' });
+      expect(OpenRouterClient.extractDeltaFromLine('data: [DONE]')).toEqual({ done: true, content: '', reasoning: '', toolCalls: [] });
     });
     test('ignores non-data and malformed lines', () => {
-      expect(OpenRouterClient.extractDeltaFromLine(': comment')).toEqual({ done: false, content: '', reasoning: '' });
-      expect(OpenRouterClient.extractDeltaFromLine('data: {bad json')).toEqual({ done: false, content: '', reasoning: '' });
+      expect(OpenRouterClient.extractDeltaFromLine(': comment')).toEqual({ done: false, content: '', reasoning: '', toolCalls: [] });
+      expect(OpenRouterClient.extractDeltaFromLine('data: {bad json')).toEqual({ done: false, content: '', reasoning: '', toolCalls: [] });
     });
     test('extracts reasoning deltas', () => {
       expect(OpenRouterClient.extractDeltaFromLine('data: {"choices":[{"delta":{"reasoning":"thinking"}}]}'))
-        .toEqual({ done: false, content: '', reasoning: 'thinking' });
+        .toEqual({ done: false, content: '', reasoning: 'thinking', toolCalls: [] });
     });
   });
 

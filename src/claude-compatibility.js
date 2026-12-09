@@ -1,6 +1,9 @@
 const { v4: uuidv4 } = require('uuid');
 const TokenManager = require('./token-manager');
 
+// Claude Code often asks for 16k-64k output tokens.
+const MAX_OUTPUT_TOKENS = 200000;
+
 class ClaudeCompatibility {
   constructor() {
     this.modelMappings = this.initializeModelMappings();
@@ -53,6 +56,7 @@ class ClaudeCompatibility {
       // Extract basic parameters  
       const model = selectedModel || this.mapClaudeModel(claudeRequest.model, provider);
       const messages = this.convertMessages(claudeRequest.messages || []);
+      const systemText = this.flattenSystem(claudeRequest.system);
       
       // get user input for token analysis
       const userInput = this.extractUserInput(claudeRequest);
@@ -89,7 +93,7 @@ class ClaudeCompatibility {
         // allocation. The allocation detail is always kept in _tokenAllocation.
         max_tokens: Number.isInteger(claudeRequest.max_tokens) && claudeRequest.max_tokens > 0 ? claudeRequest.max_tokens : tokenAllocation.tokens,
         messages: messages,
-        temperature: claudeRequest.temperature || 0.7,
+        temperature: claudeRequest.temperature == null ? 0.7 : claudeRequest.temperature,
         stream: claudeRequest.stream || false,
         // add token allocation information to metadata
         _tokenAllocation: tokenAllocation
@@ -104,11 +108,17 @@ class ClaudeCompatibility {
         llmRequest.stop = claudeRequest.stop_sequences;
       }
 
-      // Process system messages
-      if (claudeRequest.system) {
+      const tools = this.convertTools(claudeRequest.tools);
+      if (tools) {
+        llmRequest.tools = tools;
+        const toolChoice = this.convertToolChoice(claudeRequest.tool_choice);
+        if (toolChoice != null) llmRequest.tool_choice = toolChoice;
+      }
+
+      if (systemText) {
         llmRequest.messages.unshift({
           role: 'system',
-          content: claudeRequest.system
+          content: systemText
         });
       }
 
@@ -127,23 +137,23 @@ class ClaudeCompatibility {
   toClaudeFormat(llmResponse, provider, requestId = null) {
     try {
       // Extract response content
-      const content = this.extractContent(llmResponse);
+      const text = this.extractContent(llmResponse);
+      const toolUses = this.extractToolUses(llmResponse);
       const usage = this.extractUsage(llmResponse);
       const reasoning = this.extractReasoning(llmResponse);
+      const content = [];
+      if (text) content.push({ type: 'text', text });
+      content.push(...toolUses);
+      if (content.length === 0) content.push({ type: 'text', text: '' });
 
       // Build Claude format response
       const claudeResponse = {
         id: requestId || `msg_${uuidv4()}`,
         type: "message",
         role: "assistant",
-        content: [
-          {
-            type: "text",
-            text: content
-          }
-        ],
+        content,
         model: llmResponse.model || `${provider}-model`,
-        stop_reason: this.mapStopReason(llmResponse),
+        stop_reason: toolUses.length ? 'tool_use' : this.mapStopReason(llmResponse),
         stop_sequence: null,
         usage: {
           input_tokens: usage.input_tokens || 0,
@@ -220,35 +230,137 @@ class ClaudeCompatibility {
   /**
    * Convert message format
    */
+  /**
+   * Turn Claude system content into a single string.
+   * Claude Code sends either a string or an array of text blocks.
+   */
+  flattenSystem(system) {
+    if (!system) return '';
+    if (typeof system === 'string') return system;
+    if (Array.isArray(system)) {
+      return system.map(block => {
+        if (typeof block === 'string') return block;
+        return this.blockToText(block);
+      }).filter(Boolean).join('\n');
+    }
+    return this.blockToText(system);
+  }
+
+  blockToText(block) {
+    if (!block || typeof block !== 'object') return '';
+    if (block.type === 'text') return block.text || '';
+    if (block.type === 'tool_result') {
+      return `[tool_result ${block.tool_use_id || ''}]\n${this.flattenSystem(block.content)}`;
+    }
+    if (block.type === 'tool_use') {
+      const input = typeof block.input === 'string' ? block.input : JSON.stringify(block.input || {});
+      return `[tool_use ${block.name || 'tool'} ${block.id || ''}]\n${input}`;
+    }
+    return '';
+  }
+
+  /**
+   * Convert Claude tools to the OpenAI tool list OpenRouter expects.
+   */
+  convertTools(tools) {
+    if (!Array.isArray(tools) || tools.length === 0) return undefined;
+    return tools.filter(tool => tool && tool.name).map(tool => ({
+      type: 'function',
+      function: {
+        name: tool.name,
+        description: tool.description || '',
+        parameters: tool.input_schema || { type: 'object', properties: {} }
+      }
+    }));
+  }
+
+  convertToolChoice(choice) {
+    if (!choice || typeof choice !== 'object') return undefined;
+    if (choice.type === 'auto') return 'auto';
+    if (choice.type === 'none') return 'none';
+    if (choice.type === 'any') return 'required';
+    if (choice.type === 'tool' && choice.name) {
+      return { type: 'function', function: { name: choice.name } };
+    }
+    return undefined;
+  }
+
   convertMessages(messages) {
     if (!Array.isArray(messages)) {
       throw new Error('Messages must be in array format');
     }
 
-    return messages.map(message => {
+    const converted = [];
+    for (const message of messages) {
       if (typeof message.content === 'string') {
-        return {
-          role: message.role,
-          content: message.content
-        };
+        converted.push({ role: message.role, content: message.content });
+        continue;
       }
 
-      // Process structured content
-      if (Array.isArray(message.content)) {
-        const textContent = message.content
-          .filter(item => item.type === 'text')
-          .map(item => item.text)
-          .join('\n');
-
-        return {
-          role: message.role,
-          content: textContent
-        };
+      if (!Array.isArray(message.content)) {
+        converted.push({ role: message.role, content: message.content?.text || '' });
+        continue;
       }
 
+      const text = [];
+      const toolCalls = [];
+      const toolResults = [];
+      for (const block of message.content) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'text' && block.text) {
+          text.push(block.text);
+        } else if (block.type === 'tool_use') {
+          toolCalls.push({
+            id: block.id || `tool_${toolCalls.length + 1}`,
+            type: 'function',
+            function: {
+              name: block.name || 'tool',
+              arguments: typeof block.input === 'string' ? block.input : JSON.stringify(block.input || {})
+            }
+          });
+        } else if (block.type === 'tool_result') {
+          toolResults.push({
+            role: 'tool',
+            tool_call_id: block.tool_use_id || '',
+            content: this.flattenSystem(block.content)
+          });
+        }
+      }
+
+      if (message.role === 'assistant' && toolCalls.length > 0) {
+        converted.push({
+          role: 'assistant',
+          content: text.join('\n') || null,
+          tool_calls: toolCalls
+        });
+      } else if (text.length > 0) {
+        converted.push({ role: message.role, content: text.join('\n') });
+      }
+      converted.push(...toolResults);
+    }
+    return converted;
+  }
+
+  extractToolCalls(response) {
+    const message = response && response.choices && response.choices[0] && response.choices[0].message;
+    if (!message || !Array.isArray(message.tool_calls)) return [];
+    return message.tool_calls;
+  }
+
+  extractToolUses(response) {
+    return this.extractToolCalls(response).map(call => {
+      const raw = call.function ? call.function.arguments : '';
+      let input = {};
+      try {
+        input = raw ? JSON.parse(raw) : {};
+      } catch (error) {
+        input = { raw };
+      }
       return {
-        role: message.role,
-        content: message.content?.text || ''
+        type: 'tool_use',
+        id: call.id || `tool_${uuidv4()}`,
+        name: (call.function && call.function.name) || 'tool',
+        input
       };
     });
   }
@@ -280,6 +392,10 @@ class ClaudeCompatibility {
 
     if (response.response) {
       return response.response;
+    }
+
+    if (this.extractToolCalls(response).length > 0) {
+      return '';
     }
 
     return 'Unable to extract response content';
@@ -335,7 +451,8 @@ class ClaudeCompatibility {
         'stop': 'end_turn',
         'length': 'max_tokens',
         'content_filter': 'stop_sequence',
-        'function_call': 'tool_use'
+        'function_call': 'tool_use',
+        'tool_calls': 'tool_use'
       };
       return reasonMap[response.finish_reason] || 'end_turn';
     }
@@ -422,8 +539,8 @@ class ClaudeCompatibility {
     }
 
     // Check optional parameter ranges
-    if (request.max_tokens && (request.max_tokens < 1 || request.max_tokens > 8192)) {
-      errors.push('max_tokens must be between 1-8192');
+    if (request.max_tokens && (request.max_tokens < 1 || request.max_tokens > MAX_OUTPUT_TOKENS)) {
+      errors.push(`max_tokens must be between 1 and ${MAX_OUTPUT_TOKENS}`);
     }
 
     if (request.temperature && (request.temperature < 0 || request.temperature > 2)) {
