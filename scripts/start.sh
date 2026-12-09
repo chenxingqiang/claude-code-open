@@ -50,12 +50,12 @@ fi
 # 设置环境变量文件
 if [ ! -f ".env" ]; then
     echo -e "${YELLOW}⚙️  创建环境配置...${NC}"
-    if [ -f "env.example" ]; then
-        cp env.example .env
-        echo -e "${YELLOW}📝 已从 env.example 创建 .env 文件${NC}"
+    if [ -f ".env.example" ]; then
+        cp .env.example .env
+        echo -e "${YELLOW}📝 已从 .env.example 创建 .env 文件${NC}"
         echo -e "${YELLOW}请编辑 .env 文件设置您的API密钥${NC}"
     else
-        echo -e "${RED}❌ 找不到 env.example 文件${NC}"
+        echo -e "${RED}❌ 找不到 .env.example 文件${NC}"
         exit 1
     fi
 fi
@@ -69,16 +69,19 @@ fi
 # 创建必要目录
 mkdir -p config logs
 
-# 更新提供者配置（如果需要）
-echo -e "${BLUE}🔍 检查提供者配置...${NC}"
-node scripts/update-config.js
-if [ $? -ne 0 ]; then
-    echo -e "${RED}❌ 配置更新失败${NC}"
-    exit 1
+# Refresh the catalog when this install includes the helper.
+# A published tarball always ships it; skip quietly if a partial copy does not.
+if [ -f "scripts/update-config.js" ]; then
+    echo -e "${BLUE}🔍 检查提供者配置...${NC}"
+    node scripts/update-config.js
+    if [ $? -ne 0 ]; then
+        echo -e "${RED}❌ 配置更新失败${NC}"
+        exit 1
+    fi
 fi
 
 # 检查端口是否被占用
-GATEWAY_PORT=${GATEWAY_PORT:-3000}
+GATEWAY_PORT=${GATEWAY_PORT:-8765}
 if lsof -Pi :$GATEWAY_PORT -sTCP:LISTEN -t >/dev/null ; then
     echo -e "${YELLOW}⚠️  端口 $GATEWAY_PORT 已被占用${NC}"
     read -p "是否尝试终止占用进程? (y/n): " -n 1 -r

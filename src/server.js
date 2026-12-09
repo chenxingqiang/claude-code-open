@@ -5,7 +5,8 @@ const rateLimit = require('express-rate-limit');
 const { v4: uuidv4 } = require('uuid');
 const path = require('path');
 const fs = require('fs');
-require('dotenv').config();
+require('./legacy-layout').migrateLegacyLayout();
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const DynamicConfigManager = require('./config/dynamic-config-manager');
 const ClaudeCompatibility = require('./claude-compatibility');

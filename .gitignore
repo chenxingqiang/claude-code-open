@@ -25,7 +25,13 @@ Thumbs.db
 # Dependencies
 node_modules/
 
+# Keep the documented sample env tracked
+!.env.example
+
+# Runtime pid and logs
+*.pid
+
 # Auto-generated model catalog (regenerated at runtime from OpenRouter / static defaults)
-claude-llm-gateway/config/providers.json
+config/providers.json
 # Local OpenRouter catalog cache (runtime fallback)
-claude-llm-gateway/config/openrouter-cache.json
+config/openrouter-cache.json

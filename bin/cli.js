@@ -312,8 +312,8 @@ async function runModelsRemote(act, options) {
 const program = new Command();
 
 program
-  .name('multi-llm-gateway')
-  .description('CLI for Claude LLM Gateway')
+  .name('claude-llm-gateway')
+  .description('Intelligent multi-model gateway for Claude Code')
   .version(packageJson.version);
 
 // Start command
@@ -644,15 +644,15 @@ program
 program
   .command('install')
   .description('Install and configure the gateway')
-  .option('-d, --directory <dir>', 'Installation directory', './multi-llm-gateway')
+  .option('-d, --directory <dir>', 'Installation directory', '.')
   .action(async (options) => {
     try {
-      console.log(chalk.blue('📦 Installing Multi-LLM Gateway...'));
+      console.log(chalk.blue('📦 Installing Claude LLM Gateway...'));
 
       const installDir = path.resolve(options.directory);
 
       // Create directory structure
-      const dirs = ['config', 'logs', 'scripts'];
+      const dirs = ['config', 'logs'];
       for (const dir of dirs) {
         const dirPath = path.join(installDir, dir);
         if (!fs.existsSync(dirPath)) {
@@ -660,19 +660,22 @@ program
         }
       }
 
-      // Copy environment example
-      const envExample = path.join(__dirname, '../env.example');
+      const candidates = [
+        path.join(__dirname, '../.env.example'),
+        path.join(__dirname, '../env.example')
+      ];
+      const envExample = candidates.find(candidate => fs.existsSync(candidate));
       const envTarget = path.join(installDir, '.env.example');
-      if (fs.existsSync(envExample)) {
+      if (envExample && path.resolve(envExample) !== path.resolve(envTarget)) {
         fs.copyFileSync(envExample, envTarget);
       }
 
-      console.log(chalk.green(`✅ Gateway installed in ${installDir}`));
+      console.log(chalk.green(`✅ Gateway files prepared in ${installDir}`));
       console.log(chalk.yellow('Next steps:'));
       console.log(`1. cd ${installDir}`);
       console.log('2. cp .env.example .env');
-      console.log('3. Edit .env with your API keys');
-      console.log('4. multi-llm-gateway start');
+      console.log('3. Edit .env and set OPENROUTER_API_KEY');
+      console.log('4. claude-llm-gateway start');
 
     } catch (error) {
       console.error(chalk.red('❌ Installation failed:'), error.message);

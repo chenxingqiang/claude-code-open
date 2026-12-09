@@ -34,7 +34,9 @@ describe('CLI model catalog commands', () => {
 
   test('help lists the models command', () => {
     const out = execFileSync('node', [CLI, '--help'], { encoding: 'utf8' });
+    expect(out).toMatch(/Usage: claude-llm-gateway/);
     expect(out).toMatch(/models/);
+    expect(out).not.toMatch(/multi-llm-gateway/);
   });
 
   test('models sync reports static fallback when OpenRouter disabled', () => {

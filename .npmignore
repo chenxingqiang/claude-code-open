@@ -1,0 +1,33 @@
+# Development and runtime files stay out of the published tarball.
+# The package.json "files" list is the whitelist; this file is a second filter.
+
+.git
+.github
+.cursor
+.claude
+.gitignore
+.editorconfig
+.eslintrc*
+.eslintignore
+.prettierrc*
+
+node_modules/
+coverage/
+logs/
+*.log
+*.pid
+
+.env
+.env.*
+!.env.example
+config/providers.json
+config/openrouter-cache.json
+
+test/
+jest.config.js
+
+scripts/publish.sh
+scripts/test-*.js
+scripts/translate-code.js
+scripts/update-config.js
+start-daemon.sh
