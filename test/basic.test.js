@@ -6,15 +6,15 @@ describe('Claude LLM Gateway', () => {
   let server;
 
   beforeAll(async () => {
-    // 创建网关实例但不启动服务器
+    // Build a gateway instance without listening.
     const gateway = new ClaudeLLMGateway();
     
-    // 模拟初始化过程，跳过实际的提供者配置
+    // Skip live provider discovery and install a mock provider.
     gateway.providers = new Map([
       ['mock', { enabled: true, priority: 1, models: ['test-model'] }]
     ]);
     
-    // 设置中间件和路由
+    // Install middleware and routes.
     gateway.setupMiddleware();
     gateway.setupRoutes();
     gateway.setupErrorHandling();
@@ -69,7 +69,7 @@ describe('Claude LLM Gateway', () => {
     it('should validate request format', async () => {
       const invalidRequest = {
         model: 'claude-3-sonnet'
-        // 缺少 messages 字段
+        // messages is required
       };
 
       const response = await request(app)
@@ -90,13 +90,12 @@ describe('Claude LLM Gateway', () => {
         max_tokens: 100
       };
 
-      // 由于我们没有真实的LLM提供者，这个测试会失败
-      // 但至少可以验证请求格式验证是否正确
+      // No live model is configured, so the call may fail after validation.
       const response = await request(app)
         .post('/v1/messages')
         .send(validRequest);
 
-      // 可能返回500（提供者错误）或其他状态，但不应该是400（格式错误）
+      // A provider error is acceptable. A validation error is not.
       expect(response.status).not.toBe(400);
     });
   });
@@ -114,7 +113,7 @@ describe('Claude LLM Gateway', () => {
         .post('/v1/chat/completions')
         .send(chatRequest);
 
-      // 同样，由于没有真实提供者，不应该是400错误
+      // Same as above: format is valid, so this must not be a 400.
       expect(response.status).not.toBe(400);
     });
   });

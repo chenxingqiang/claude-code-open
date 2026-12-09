@@ -3,7 +3,7 @@ let providers = {};
 let stats = {};
 let modelStats = {};
 let logs = [];
-let currentLanguage = localStorage.getItem('language') || 'zh';
+let currentLanguage = localStorage.getItem('language') || 'en';
 
 // Internationalization (i18n) texts
 const i18n = {
@@ -684,11 +684,11 @@ function renderEnvironmentVariables() {
             <div class="flex space-x-2">
                 <input type="${config.type}" 
                        id="env-${key}" 
-                       placeholder="输入${config.label}..."
+                       placeholder="Enter ${config.label}..."
                        class="api-key-input flex-1 border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 text-sm">
                 <button onclick="testEnvVariable('${key}')" 
                         class="bg-green-50 hover:bg-green-100 text-green-700 px-3 py-2 rounded text-sm" 
-                        title="测试此API密钥">
+                        title="Test this API key">
                     <i class="fas fa-flask"></i>
                 </button>
             </div>

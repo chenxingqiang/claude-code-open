@@ -156,7 +156,7 @@ class ClaudeCompatibility {
         claudeResponse.reasoning = reasoning;
       }
 
-      console.log(`🔄 conversion响应: ${provider} -> Claude`);
+      console.log(`🔄 Converted response: ${provider} -> Claude`);
       return claudeResponse;
 
     } catch (error) {

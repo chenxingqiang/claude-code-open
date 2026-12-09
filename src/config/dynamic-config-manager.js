@@ -107,8 +107,8 @@ class DynamicConfigManager {
         return this.lastSyncInfo;
     }
 
-    /** 
-     * 从llm-interface包动态获取所有支持的provider information 
+    /**
+     * Discover every supported provider and its models.
      */
     async discoverProviders() {
         try {
@@ -118,7 +118,7 @@ class DynamicConfigManager {
             // capabilities; otherwise we transparently fall back to static defaults.
             const catalog = await this.fetchOpenRouterCatalog();
 
-            // 获取llm-interface支持的所有provider 
+            // Built-in provider list. Live models come from OpenRouter when sync succeeds. 
             const providers = this.getAvailableProviders();
             const providerConfig = {};
             
@@ -140,7 +140,7 @@ class DynamicConfigManager {
                         last_updated: new Date().toISOString()
                     };
                     
-                    // 确保model array不为空，如果为空则使用静态默认值 
+                    // Fall back to the static model list when discovery returned none. 
                     if (!providerInfo.models || providerInfo.models.length === 0) {
                         const staticDefaults = this.getStaticProviderDetails(providerName);
                         providerConfig[providerName].models = staticDefaults.default_models || ['default-model'];
@@ -198,8 +198,8 @@ class DynamicConfigManager {
         }
     }
 
-    /** 
-     * 获取llm-interface包中所有可用的provider 
+    /**
+     * Provider slugs this gateway knows how to describe.
      */
     getAvailableProviders() {
         // From the list of 36 providers supported by llm-interface package 
@@ -213,18 +213,15 @@ class DynamicConfigManager {
         ];
     } 
 
-    /** 
-     * 获取特定provider的详细信息 
+    /**
+     * Static details plus the model list for one provider.
      */
     async getProviderInfo(providerName) {
         try {
-            // 根据provider type返回相应的配置信息 
             const providerDetails = this.getStaticProviderDetails(providerName);
-            // 尝试获取支持的model list 
             let models = [];
             
             try {
-                // 某些provider可能有API来获取model list 
                 models = await this.getProviderModels(providerName);
             } catch (error) {
                 // If unable to get dynamically, use static list 
@@ -236,12 +233,12 @@ class DynamicConfigManager {
                 models: models
             };
         } catch (error) {
-            throw new Error(`无法获取provider ${providerName} information: ${error.message}`);
+            throw new Error(`Unable to load provider ${providerName}: ${error.message}`);
         }
     } 
 
-    /** 
-     * 获取provider的静态详细信息 
+    /**
+     * Built-in defaults used when the live catalog has no entry for this provider.
      */
     getStaticProviderDetails(providerName) {
         const providerDetails = {
@@ -468,15 +465,13 @@ class DynamicConfigManager {
         };
     } 
 
-    /** 
-     * 尝试动态获取provider支持的model list 
+    /**
+     * Model list for a provider. OpenAI and Ollama can be queried; everyone else uses defaults.
      */
     async getProviderModels(providerName) {
-        // 首先获取静态默认model list作为备用 
         const staticDetails = this.getStaticProviderDetails(providerName);
         const defaultModels = staticDetails.default_models || [];
         
-        // 对于某些provider，我们可以尝试调用其API获取model list 
         try {
             switch (providerName) {
                 case 'openai': 
@@ -486,7 +481,6 @@ class DynamicConfigManager {
                     const ollamaModels = await this.getOllamaModels();
                     return ollamaModels.length > 0 ? ollamaModels : defaultModels;
                 default: 
-                    // 对于其他provider，直接返回静态默认model list 
                     return defaultModels;
             }
         } catch (error) {
@@ -497,21 +491,19 @@ class DynamicConfigManager {
 
     async getOpenAIModels() {
         try {
-            // 如果有OpenAI API key，尝试获取model list 
             if (process.env.OPENAI_API_KEY) {
-                // 这里可以调用OpenAI API获取model list 
-                // 为了简化，我们返回常用model 
+                // A live OpenAI list call is intentionally not made here.
                 return ['gpt-4', 'gpt-3.5-turbo', 'gpt-4-turbo', 'gpt-4o'];
             }
         } catch (error) {
-            console.warn('无法动态获取OpenAI model list，使用默认列表');
+            console.warn('Unable to load the OpenAI model list, using defaults');
         } 
         return ['gpt-4', 'gpt-3.5-turbo'];
     } 
 
     async getOllamaModels() {
         try {
-            // 尝试连接本地Ollama服务获取model list 
+            // Ask a local Ollama server for the models it has installed. 
             const response = await fetch('http://localhost:11434/api/tags');
             if (response.ok) {
                 const data = await response.json();
@@ -523,8 +515,8 @@ class DynamicConfigManager {
         return ['llama2', 'codellama', 'mistral'];
     } 
 
-    /** 
-     * 检查provider是否已配置（有API key等） 
+    /**
+     * Whether this provider has the API key or local service it needs.
      */
     async isProviderConfigured(providerName) {
         const envVars = {
@@ -588,8 +580,8 @@ class DynamicConfigManager {
         }
     } 
 
-    /** 
-     * 根据provider特性计算优先级 
+    /**
+     * Lower numbers are preferred when several providers are healthy.
      */
     calculatePriority(providerName) {
         const priorities = {
