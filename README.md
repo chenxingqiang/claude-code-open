@@ -158,6 +158,8 @@ See `.env.example` for the full list. The ones you will actually change:
 | `EXPOSE_REASONING` | `false` | Return reasoning text to the client |
 | `LOG_LEVEL` | `info` | Winston log level |
 | `RATE_LIMIT_MAX_REQUESTS` | `100` | Requests per `RATE_LIMIT_WINDOW_MS` (default 60000) |
+| `GATEWAY_API_KEY` | empty | When set, require this value on every request except `/health` |
+| `MAX_OUTPUT_TOKENS` | unset | Optional cap on forwarded `max_tokens` |
 
 ## Develop
 

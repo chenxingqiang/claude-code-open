@@ -113,6 +113,8 @@ class ClaudeCompatibility {
         llmRequest.tools = tools;
         const toolChoice = this.convertToolChoice(claudeRequest.tool_choice);
         if (toolChoice != null) llmRequest.tool_choice = toolChoice;
+        const parallel = this.parallelToolCalls(claudeRequest.tool_choice);
+        if (parallel != null) llmRequest.parallel_tool_calls = parallel;
       }
 
       if (systemText) {
@@ -256,7 +258,31 @@ class ClaudeCompatibility {
       const input = typeof block.input === 'string' ? block.input : JSON.stringify(block.input || {});
       return `[tool_use ${block.name || 'tool'} ${block.id || ''}]\n${input}`;
     }
+    if (block.type === 'image') return '[image]';
     return '';
+  }
+
+  /**
+   * Keep screenshots inside tool results. Text-only results stay a string.
+   */
+  toolResultContent(content) {
+    if (!Array.isArray(content)) return this.flattenSystem(content);
+    const parts = [];
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue;
+      if (block.type === 'text' && block.text) {
+        parts.push({ type: 'text', text: block.text });
+      } else if (block.type === 'image' && block.source && block.source.type === 'base64' && block.source.data) {
+        const media = block.source.media_type || 'image/png';
+        parts.push({
+          type: 'image_url',
+          image_url: { url: `data:${media};base64,${block.source.data}` }
+        });
+      }
+    }
+    if (parts.length === 0) return '';
+    if (parts.every(part => part.type === 'text')) return parts.map(part => part.text).join('\n');
+    return parts;
   }
 
   /**
@@ -282,6 +308,14 @@ class ClaudeCompatibility {
     if (choice.type === 'tool' && choice.name) {
       return { type: 'function', function: { name: choice.name } };
     }
+    return undefined;
+  }
+
+  /**
+   * OpenAI rejects parallel calls when this is false.
+   */
+  parallelToolCalls(choice) {
+    if (choice && choice.disable_parallel_tool_use) return false;
     return undefined;
   }
 
@@ -322,7 +356,7 @@ class ClaudeCompatibility {
           toolResults.push({
             role: 'tool',
             tool_call_id: block.tool_use_id || '',
-            content: this.flattenSystem(block.content)
+            content: this.toolResultContent(block.content)
           });
         }
       }
@@ -333,10 +367,13 @@ class ClaudeCompatibility {
           content: text.join('\n') || null,
           tool_calls: toolCalls
         });
-      } else if (text.length > 0) {
+        continue;
+      }
+      // Tool replies must sit immediately after the assistant tool call.
+      converted.push(...toolResults);
+      if (text.length > 0) {
         converted.push({ role: message.role, content: text.join('\n') });
       }
-      converted.push(...toolResults);
     }
     return converted;
   }

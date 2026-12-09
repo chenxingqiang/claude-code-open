@@ -73,6 +73,7 @@ class OpenRouterClient {
     if (params.stop != null) body.stop = params.stop;
     if (Array.isArray(params.tools) && params.tools.length > 0) body.tools = params.tools;
     if (params.tool_choice != null) body.tool_choice = params.tool_choice;
+    if (params.parallel_tool_calls != null) body.parallel_tool_calls = params.parallel_tool_calls;
     return body;
   }
 
