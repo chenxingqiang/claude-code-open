@@ -231,6 +231,20 @@ class ClaudeLLMGateway {
     });
     this.app.use(limiter);
 
+    // Optional shared secret. Leave GATEWAY_API_KEY empty for local Claude Code.
+    const gatewayKey = process.env.GATEWAY_API_KEY;
+    if (gatewayKey) {
+      this.app.use((req, res, next) => {
+        if (req.method === 'OPTIONS' || req.path === '/health') return next();
+        const header = req.get('x-api-key') || '';
+        const bearer = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+        if (header === gatewayKey || bearer === gatewayKey) return next();
+        return res.status(401).json({
+          error: { type: 'authentication_error', message: 'Invalid API key' }
+        });
+      });
+    }
+
     // Request logging
     this.app.use((req, res, next) => {
       const requestId = uuidv4();
@@ -302,19 +316,26 @@ class ClaudeLLMGateway {
       
       // Extract user input for intelligent model selection
       const userInput = this.extractUserInput(req.body);
-      const systemPrompt = req.body.system || '';
+      // Task detection uses the latest user text. Claude Code's system prompt
+      // is long and mentions tools and code on every turn.
       
       // Load the catalog once and share it between model listing and provider lookup.
       const providerConfigs = await this.configManager.getConfig();
-      const availableModels = await this.getAvailableModels(availableProviders, providerConfigs);
+      let availableModels = await this.getAvailableModels(availableProviders, providerConfigs);
+      if (Array.isArray(req.body.tools) && req.body.tools.length > 0) {
+        availableModels = this.preferToolModels(availableModels);
+      }
       
       // Use intelligent model selection
       const modelSelection = this.modelSelector.selectBestModel(
         userInput, 
-        systemPrompt, 
+        '', 
         availableModels,
         { prioritizeSpeed: false, prioritizeCost: true, prioritizeQuality: true }
       );
+      if (!modelSelection.selectedModel) {
+        modelSelection.selectedModel = process.env.DEFAULT_MODEL || 'openrouter/auto';
+      }
       
       // Find provider that has the selected model
       const provider = await this.findProviderForModel(
@@ -330,10 +351,14 @@ class ClaudeLLMGateway {
 
       // Give reasoning models enough headroom so hidden reasoning tokens don't
       // consume the whole budget and leave an empty answer.
-      if (typeof this.modelSelector.recommendMaxTokens === 'function' && req.body.max_tokens != null) {
-        const effMax = this.modelSelector.recommendMaxTokens(modelSelection.selectedModel, req.body.max_tokens);
+      if (req.body.max_tokens != null) {
+        let effMax = req.body.max_tokens;
+        if (typeof this.modelSelector.recommendMaxTokens === 'function') {
+          effMax = this.modelSelector.recommendMaxTokens(modelSelection.selectedModel, effMax);
+        }
+        effMax = this.clampOutputBudget(modelSelection.selectedModel, effMax);
         if (effMax !== req.body.max_tokens) {
-          console.log(`🧵 Reasoning headroom: max_tokens ${req.body.max_tokens} -> ${effMax} for ${modelSelection.selectedModel} [${requestId}]`);
+          console.log(`🧵 Output budget: max_tokens ${req.body.max_tokens} -> ${effMax} for ${modelSelection.selectedModel} [${requestId}]`);
           req.body.max_tokens = effMax;
         }
       }
@@ -388,14 +413,18 @@ class ClaudeLLMGateway {
     if (!this.openRouterClient.isConfigured()) {
       throw new Error('OPENROUTER_API_KEY not configured');
     }
-    return this.openRouterClient.chatCompletion({
+    const payload = {
       model: llmRequest.model,
       messages: llmRequest.messages,
       max_tokens: llmRequest.max_tokens,
       temperature: llmRequest.temperature,
       top_p: llmRequest.top_p,
       stop: llmRequest.stop
-    });
+    };
+    if (llmRequest.tools) payload.tools = llmRequest.tools;
+    if (llmRequest.tool_choice != null) payload.tool_choice = llmRequest.tool_choice;
+    if (llmRequest.parallel_tool_calls != null) payload.parallel_tool_calls = llmRequest.parallel_tool_calls;
+    return this.openRouterClient.chatCompletion(payload);
   }
 
   /**
@@ -406,45 +435,109 @@ class ClaudeLLMGateway {
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
-      
-      // Send start event
-      res.write(`data: {"type": "message_start", "message": {"id": "${requestId}"}}\n\n`);
+
+      const writeEvent = (payload) => {
+        res.write(`event: ${payload.type}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      writeEvent({
+        type: 'message_start',
+        message: {
+          id: requestId,
+          type: 'message',
+          role: 'assistant',
+          content: [],
+          model: llmRequest.model,
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: 0, output_tokens: 0 }
+        }
+      });
 
       if (!this.openRouterClient.isConfigured()) {
         throw new Error('OPENROUTER_API_KEY not configured');
       }
       const exposeReasoning = process.env.EXPOSE_REASONING === 'true';
-      // Stream deltas from OpenRouter and re-emit as Claude deltas. When
-      // EXPOSE_REASONING is on, reasoning tokens are emitted as thinking deltas.
+      const detailed = exposeReasoning || Boolean(llmRequest.tools && llmRequest.tools.length);
+      const state = { nextIndex: 0, textIndex: null, thinkingIndex: null, outputText: '' };
+      const toolAcc = new Map();
+      const absorbTools = (calls) => {
+        for (const call of calls || []) {
+          const index = call.index == null ? toolAcc.size : call.index;
+          const current = toolAcc.get(index) || { id: '', name: '', arguments: '' };
+          if (call.id) current.id = call.id;
+          if (call.function && call.function.name) current.name += call.function.name;
+          if (call.function && call.function.arguments) current.arguments += call.function.arguments;
+          toolAcc.set(index, current);
+        }
+      };
+
       for await (const part of this.openRouterClient.streamCompletion({
         model: llmRequest.model,
         messages: llmRequest.messages,
         max_tokens: llmRequest.max_tokens,
         temperature: llmRequest.temperature,
         top_p: llmRequest.top_p,
-        stop: llmRequest.stop
-      }, { detailed: exposeReasoning })) {
-        // In detailed mode parts are { content, reasoning }; otherwise a string.
+        stop: llmRequest.stop,
+        tools: llmRequest.tools,
+        tool_choice: llmRequest.tool_choice,
+        parallel_tool_calls: llmRequest.parallel_tool_calls
+      }, { detailed })) {
         if (typeof part === 'string') {
-          res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part } })}\n\n`);
+          this.appendTextDelta(writeEvent, state, part);
           continue;
         }
-        if (part.reasoning) {
-          res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', text: part.reasoning } })}\n\n`);
+        absorbTools(part.toolCalls);
+        if (exposeReasoning && part.reasoning) {
+          this.appendThinkingDelta(writeEvent, state, part.reasoning);
         }
         if (part.content) {
-          res.write(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part.content } })}\n\n`);
+          this.appendTextDelta(writeEvent, state, part.content);
         }
       }
-      
-      // Send end event
-      res.write(`data: {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}\n\n`);
-      res.write(`data: [DONE]\n\n`);
+
+      const closers = [state.thinkingIndex, state.textIndex].filter(index => index != null).sort((a, b) => a - b);
+      for (const index of closers) {
+        writeEvent({ type: 'content_block_stop', index });
+      }
+      let toolIndex = state.nextIndex;
+      for (const call of toolAcc.values()) {
+        let input = {};
+        try {
+          input = call.arguments ? JSON.parse(call.arguments) : {};
+        } catch (error) {
+          input = { raw: call.arguments };
+        }
+        writeEvent({
+          type: 'content_block_start',
+          index: toolIndex,
+          content_block: { type: 'tool_use', id: call.id || `tool_${toolIndex}`, name: call.name || 'tool', input: {} }
+        });
+        writeEvent({
+          type: 'content_block_delta',
+          index: toolIndex,
+          delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) }
+        });
+        writeEvent({ type: 'content_block_stop', index: toolIndex });
+        toolIndex += 1;
+      }
+
+      writeEvent({
+        type: 'message_delta',
+        delta: { stop_reason: toolAcc.size ? 'tool_use' : 'end_turn', stop_sequence: null },
+        usage: {
+          input_tokens: this.estimateTokens(JSON.stringify(llmRequest.messages || [])),
+          output_tokens: this.estimateTokens(state.outputText) + this.estimateTokens(
+            Array.from(toolAcc.values()).map(call => `${call.name}${call.arguments}`).join('')
+          )
+        }
+      });
+      writeEvent({ type: 'message_stop' });
       res.end();
       
     } catch (error) {
       console.error(`❌ Streaming request failed [${requestId}]:`, error);
-      res.write(`data: {"type": "error", "error": {"message": "${error.message}"}}\n\n`);
+      res.write(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { message: error.message } })}\n\n`);
       res.end();
     }
   }
@@ -802,26 +895,95 @@ class ClaudeLLMGateway {
       return '';
     }
 
-    // Get the last user message
-    const userMessage = claudeRequest.messages
-      .filter(msg => msg.role === 'user')
-      .pop();
-
-    if (!userMessage) return '';
-
-    // Handle different content formats
-    if (typeof userMessage.content === 'string') {
-      return userMessage.content;
+    const userMessages = claudeRequest.messages.filter(message => message.role === 'user');
+    for (let i = userMessages.length - 1; i >= 0; i--) {
+      const text = this.textFromContent(userMessages[i].content);
+      if (text) return text;
     }
-
-    if (Array.isArray(userMessage.content)) {
-      return userMessage.content
-        .filter(item => item.type === 'text')
-        .map(item => item.text)
-        .join(' ');
-    }
-
     return '';
+  }
+
+  textFromContent(content) {
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content)) return '';
+    return content
+      .filter(item => item && item.type === 'text' && item.text)
+      .map(item => item.text)
+      .join(' ');
+  }
+
+  appendTextDelta(writeEvent, state, text) {
+    if (!text) return;
+    if (state.textIndex == null) {
+      state.textIndex = state.nextIndex;
+      state.nextIndex += 1;
+      writeEvent({
+        type: 'content_block_start',
+        index: state.textIndex,
+        content_block: { type: 'text', text: '' }
+      });
+    }
+    state.outputText += text;
+    writeEvent({
+      type: 'content_block_delta',
+      index: state.textIndex,
+      delta: { type: 'text_delta', text }
+    });
+  }
+
+  appendThinkingDelta(writeEvent, state, text) {
+    if (!text) return;
+    if (state.thinkingIndex == null) {
+      state.thinkingIndex = state.nextIndex;
+      state.nextIndex += 1;
+      writeEvent({
+        type: 'content_block_start',
+        index: state.thinkingIndex,
+        content_block: { type: 'thinking', thinking: '' }
+      });
+    }
+    writeEvent({
+      type: 'content_block_delta',
+      index: state.thinkingIndex,
+      delta: { type: 'thinking_delta', thinking: text }
+    });
+  }
+
+  estimateTokens(text) {
+    if (!text) return 0;
+    return Math.max(1, Math.ceil(String(text).length / 4));
+  }
+
+  /**
+   * When the catalog says some models accept tools, do not send tools to the others.
+   * If none advertise tool support, keep the full list so a static catalog still works.
+   */
+  preferToolModels(models) {
+    const caps = this.modelSelector && this.modelSelector.openRouterCapabilities;
+    if (!caps || typeof caps.get !== 'function') return models;
+    const supported = models.filter(name => {
+      const cap = caps.get(name);
+      return cap && Array.isArray(cap.supported_parameters) && cap.supported_parameters.includes('tools');
+    });
+    return supported.length > 0 ? supported : models;
+  }
+
+  /**
+   * Keep the requested budget inside a known context window and an optional ceiling.
+   */
+  clampOutputBudget(model, requested) {
+    if (requested == null) return requested;
+    let limit = requested;
+    const caps = this.modelSelector && this.modelSelector.openRouterCapabilities;
+    const cap = caps && typeof caps.get === 'function' ? caps.get(model) : null;
+    if (cap && Number.isFinite(cap.context_length) && cap.context_length > 0) {
+      limit = Math.min(limit, cap.context_length);
+    }
+    const ceiling = parseInt(process.env.MAX_OUTPUT_TOKENS, 10);
+    if (Number.isFinite(ceiling) && ceiling > 0) {
+      limit = Math.min(limit, ceiling);
+    }
+    return limit;
   }
 
   /**
